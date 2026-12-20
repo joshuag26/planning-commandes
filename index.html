@@ -69,6 +69,8 @@
     .noel-settings button, .noel-settings input, .noel-settings select { padding:9px 10px; }
     #noelProgress { margin-top:10px; }
     #noelMonthSelect { flex:1 1 155px; min-width:0; }
+    #noelDeadlineRow { margin-top:10px; }
+    #noelDeadlineRow input { min-width:0; }
     #noelToggle { flex:0 0 auto; padding:7px 12px; }
     #noelToggle.active { background:#e2f5e5; color:#235c32; border-color:#a7d6b1; font-weight:600; }
     #noelSummary.active { color:#327142; font-weight:600; }
@@ -103,6 +105,12 @@
         <div class="small" style="flex:2 1 220px;">
           Par défaut : dernier jour du mois en cours. Tu peux le changer si besoin.
         </div>
+      </div>
+
+      <div class="row" id="noelDeadlineRow" hidden>
+        <label id="noelDeadlineLabel" class="small" for="noelEndDate" style="flex:0 0 auto;">Fin du lot de Noël</label>
+        <input id="noelEndDate" type="date" />
+        <div class="small" style="flex:2 1 220px;">Par défaut : dernier jour du lot sélectionné.</div>
       </div>
 
       <details class="calendar-panel">
@@ -153,7 +161,7 @@
             <input id="noelFile" type="file" accept=".csv,text/csv" aria-label="CSV annuel Noël avec répartition par mois"/>
             <button type="button" id="noelImport">Importer Noël</button>
           </div>
-          <div class="row">
+          <div class="row" hidden>
             <button type="button" id="noelBackup" disabled>Sauvegarder Noël</button>
             <button type="button" id="noelRestore">Restaurer Noël</button>
             <input id="noelBackupFile" type="file" accept=".json,application/json" hidden/>
@@ -302,7 +310,18 @@ const NOEL_LEVELS = ["Facile","Moyenne","Difficile"];
 const NOEL_MONTHS = Array.from({length:10},(_,i)=>"2027-"+String(i+1).padStart(2,"0"));
 const NOEL_MONTH_NAMES = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre"];
 const noelMonthName = m => NOEL_MONTH_NAMES[NOEL_MONTHS.indexOf(m)] || "";
-const blankNoel = () => ({version:1,active:false,selectedMonth:NOEL_MONTHS[0],fileName:"",items:[]});
+const blankNoel = () => ({version:1,active:false,selectedMonth:NOEL_MONTHS[0],endDates:{},fileName:"",items:[]});
+function validISODate(s){
+  return typeof s==="string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && dateISO(parseISO(s))===s;
+}
+function noelDefaultDeadline(month){
+  if(month==="2027-10")return NOEL_END;
+  const d=parseISO(month+"-01");
+  return dateISO(new Date(d.getFullYear(),d.getMonth()+1,0));
+}
+function noelLotDeadline(){
+  return noel.endDates[noel.selectedMonth] || noelDefaultDeadline(noel.selectedMonth);
+}
 
 function noelPlanSignature(rows){
   const canonical=JSON.stringify(rows.map(r=>JSON.stringify(r)).sort());
@@ -323,6 +342,9 @@ function noelRowsFromItems(items){
 function validNoelState(s){
   if(!s || s.version!==1 || typeof s.active!=="boolean" ||
     !NOEL_MONTHS.includes(s.selectedMonth) || typeof s.fileName!=="string" || !Array.isArray(s.items) || s.items.length!==NOEL_TOTAL) return false;
+  // Compatibilité avec les sauvegardes précédentes, sans les dates par lot.
+  if(s.endDates!==undefined && (!s.endDates || typeof s.endDates!=="object" || Array.isArray(s.endDates) ||
+      Object.entries(s.endDates).some(([m,d])=>!NOEL_MONTHS.includes(m)||!validISODate(d)))) return false;
   const ids=new Set();
   for(const i of s.items){
     if(!i || typeof i.id!=="string" || !i.id || ids.has(i.id) ||
@@ -341,7 +363,7 @@ function loadNoel(){
     const raw=localStorage.getItem(NOEL_KEY);
     if(raw===null)return blankNoel();
     const saved=JSON.parse(raw);
-    if(validNoelState(saved))return saved;
+    if(validNoelState(saved))return {...blankNoel(),...saved};
   }catch{}
   noelReadError=true;
   return blankNoel();
@@ -432,6 +454,12 @@ function renderNoel(){
   const select=document.getElementById("noelMonthSelect");
   select.disabled=!total;
   select.value=month;
+  const deadlineVisible=!!total && noel.active;
+  document.getElementById("noelDeadlineRow").hidden=!deadlineVisible;
+  document.getElementById("noelDeadlineLabel").textContent="Fin du lot de Noël ("+noelMonthName(month).toLowerCase()+")";
+  const deadlineInput=document.getElementById("noelEndDate");
+  deadlineInput.disabled=!deadlineVisible;
+  deadlineInput.value=total?noelLotDeadline():"";
   document.getElementById("noelDone").textContent=done+" / "+total;
   document.getElementById("noelProgressFill").style.width=(total?done/total*100:0)+"%";
   document.getElementById("noelRemaining").textContent="Reste à produire (année) : "+(total-done);
@@ -459,7 +487,7 @@ function renderNoel(){
     "Sauvegarde Noël illisible : restaure une sauvegarde avant de poursuivre.":
     noelStorageError?"Sauvegarde locale impossible : télécharge une sauvegarde Noël.":"";
 }
-function noelChanged(){persist();render();compute();}
+function noelChanged(){persist();renderCalendar();render();compute();}
 function downloadNoelBackup(){
   if(!noel.items.length)return;
   const url=URL.createObjectURL(new Blob([JSON.stringify(noel,null,2)],{type:"application/json"}));
@@ -498,15 +526,21 @@ function shiftMonth(month, step){
   return dateISO(d).slice(0,7);
 }
 
+// Le calendrier commun va jusqu'à l'échéance la plus éloignée lorsque Noël est actif.
+function calendarEndISO(){
+  const clientEnd=document.getElementById("endDate").value;
+  const noelEnd=noel.active&&noel.items.length?noelLotDeadline():"";
+  return clientEnd>noelEnd?clientEnd:noelEnd;
+}
 function monthBounds(){
   const first = todayISO().slice(0,7);
-  const end = document.getElementById("endDate").value;
+  const end = calendarEndISO();
   return {first, last: end && end >= todayISO() ? end.slice(0,7) : first};
 }
 
 function renderCalendar(){
   const today = todayISO();
-  const end = document.getElementById("endDate").value;
+  const end = calendarEndISO();
   const {first,last} = monthBounds();
   if(calendarMonth < first) calendarMonth = first;
   if(calendarMonth > last) calendarMonth = last;
@@ -540,7 +574,7 @@ function renderCalendar(){
     button.setAttribute("aria-pressed",String(selected));
     if(iso===today) button.setAttribute("aria-current","date");
     button.onclick = () => {
-      const currentEnd = document.getElementById("endDate").value;
+      const currentEnd = calendarEndISO();
       if(iso < todayISO() || !currentEnd || iso > currentEnd) return;
       if(offDates.has(iso)) offDates.delete(iso);
       else offDates.add(iso);
@@ -593,21 +627,37 @@ function compute(){
   const doneQty = visible.reduce((s,o)=>s+completedCount(o),0);
   const remaining = Math.max(0, total - doneQty);
 
-  const workdays = workingDaysRemaining(todayISO(), endISO, off);
-  const perDay = workdays > 0 ? Math.ceil(remaining / workdays) : (remaining === 0 ? 0 : "—");
+  // Deux charges distinctes, chacune lissée jusqu'à sa propre échéance.
+  const noelOrder=currentNoelOrder();
+  const noelRemaining=noelOrder?Math.max(0,noelOrder.qty-completedCount(noelOrder)):0;
+  const clientRemaining=Math.max(0,remaining-noelRemaining);
+  const workdays=workingDaysRemaining(todayISO(),endISO,off);
+  const noelDays=noelOrder?workingDaysRemaining(todayISO(),noelLotDeadline(),off):0;
+  const clientRate=clientRemaining===0?0:workdays>0?clientRemaining/workdays:null;
+  const noelRate=noelRemaining===0?0:noelDays>0?noelRemaining/noelDays:null;
+  const dailyTarget=rate=>rate===null?"—":Math.ceil(rate);
+  const clientsPerDay=dailyTarget(clientRate);
+  const noelPerDay=dailyTarget(noelRate);
+  const noelKpi=noelOrder?`
+    <div class="kpi"><div class="small">À faire / jour (Noël)</div><div class="small">Jours restants : ${noelDays}</div><div class="v" id="noelDailyTarget">${noelPerDay}</div></div>
+  `:"";
 
   const stats = document.getElementById("stats");
   stats.innerHTML = `
     <div class="kpi"><div class="small">Total articles (mois)</div><div class="v">${total}</div></div>
     <div class="kpi"><div class="small">Fait (articles)</div><div class="v">${doneQty}</div></div>
-    <div class="kpi"><div class="small">Reste (articles)</div><div class="v">${remaining}</div></div>
-    <div class="kpi"><div class="small">À faire / jour (jours restants: ${workdays})</div><div class="v">${perDay}</div></div>
+    <div class="kpi"${noelOrder?' style="grid-column:1 / -1;"':''}><div class="small">Reste (articles)</div><div class="v">${remaining}</div></div>
+    <div class="kpi"><div class="small">${noelOrder?"À faire / jour (clients)":"À faire / jour (jours restants: "+workdays+")"}</div>${noelOrder?'<div class="small">Jours restants : '+workdays+'</div>':""}<div class="v" id="clientDailyTarget">${clientsPerDay}</div></div>
+    ${noelKpi}
   `;
-  if(workdays === 0 && remaining > 0){
+  if(clientRate===null||noelRate===null){
     const notice = document.createElement("div");
     notice.className = "small";
     notice.style.gridColumn = "1 / -1";
-    notice.textContent = "Aucun jour de travail restant : modifie les jours de repos ou la fin de période.";
+    if(!noelOrder) notice.textContent="Aucun jour de travail restant : modifie les jours de repos ou la fin de période.";
+    else if(clientRate===null&&noelRate===null) notice.textContent="Aucun jour de travail restant pour les clients ni pour Noël : modifie les dates de fin ou les jours de repos.";
+    else if(clientRate===null) notice.textContent="Aucun jour de travail restant pour les commandes clients : modifie leur date de fin ou les jours de repos.";
+    else notice.textContent="Aucun jour de travail restant pour le lot de Noël : modifie sa date de fin ou les jours de repos.";
     stats.appendChild(notice);
   }
   renderNoel();
@@ -831,6 +881,13 @@ document.getElementById("btnAllUndone").onclick = () => {
 };
 
 document.getElementById("endDate").onchange = () => { persist(); renderCalendar(); compute(); };
+document.getElementById("noelEndDate").onchange = e => {
+  if(!noel.active||!noel.items.length)return;
+  const value=e.target.value;
+  if(validISODate(value))noel.endDates[noelMonth()]=value;
+  else delete noel.endDates[noelMonth()];
+  persist(); renderCalendar(); compute();
+};
 document.getElementById("prevMonth").onclick = () => {
   if(calendarMonth > monthBounds().first){ calendarMonth = shiftMonth(calendarMonth,-1); renderCalendar(); }
 };
@@ -876,7 +933,7 @@ document.getElementById("noelBackupFile").onchange=async e=>{
     const saved=JSON.parse(await f.text());
     if(!validNoelState(saved))throw Error("Sauvegarde Noël invalide ou incompatible.");
     if((noel.items.length||noelReadError)&&!confirm("Restaurer cette sauvegarde Noël à la place de l’état actuel ?"))return;
-    noel=saved;noelReadError=false;openedOrders.delete(NOEL_ID);
+    noel={...blankNoel(),...saved};noelReadError=false;openedOrders.delete(NOEL_ID);
     saveNoel();noelChanged();
   }catch(err){alert(err.message+" Rien n’a été remplacé.");}
   finally{input.value="";}
