@@ -26,6 +26,22 @@
       min-width: 180px;
     }
     .pill.done { background:#f1fff3; border-color:#bfe8c5; }
+    .grid { align-items:flex-start; }
+    .pill { display:block; cursor:default; box-sizing:border-box; max-width:100%; min-width:min(100%, 220px); }
+    .order-head { display:flex; align-items:center; gap:9px; }
+    .order-toggle { display:flex; align-items:center; gap:9px; flex:1; min-width:0; border:0; padding:5px 0; background:transparent; color:inherit; text-align:left; }
+    .order-name { flex:1; overflow-wrap:anywhere; }
+    .order-count { white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .pill input[type="checkbox"] { width:21px; height:21px; margin:0; flex:0 0 21px; accent-color:#428353; cursor:pointer; padding:0; }
+    .pill.partial { border-color:#d4dfd4; }
+    .progress { height:4px; background:#e9ece9; border-radius:4px; overflow:hidden; margin-top:8px; }
+    .progress-fill { height:100%; background:#65a879; border-radius:4px; }
+    .order-items { margin-top:9px; border-top:1px solid var(--bd); padding-top:5px; }
+    .item-row { display:flex; gap:9px; align-items:center; padding:8px 0; cursor:pointer; font-size:14px; }
+    .item-row span { overflow-wrap:anywhere; }
+    .item-row.finished span { text-decoration:line-through; color:#666; }
+    @media(max-width:520px) { .pill { width:100%; } }
+
     .stats { display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-top: 10px; }
     .kpi { border:1px solid var(--bd); border-radius: 16px; padding: 12px; background:#fff; }
     .kpi .v { font-size: 18px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -77,7 +93,7 @@
 
       <div class="hr"></div>
 
-      <div class="small">Commandes (tape pour cocher / décocher)</div>
+      <div class="small">Commandes (appuie sur le nom pour voir les articles)</div>
       <div class="grid" id="orders"></div>
 
       <div class="footer">
@@ -197,6 +213,30 @@ let store = loadStore();
 let orders = []; // {id, name, qty, firstDateTs}
 let doneSet = new Set(store.doneIds || []);
 let currentFileSignature = store.fileSig || null;
+const openedOrders = new Set();
+
+function completedCount(o){
+  return Array.isArray(o.items)
+    ? o.items.reduce((s,item)=>s+(item.done ? 1 : 0),0)
+    : (doneSet.has(o.id) ? o.qty : 0);
+}
+
+function syncOrder(o){
+  if(o.qty > 0 && completedCount(o) === o.qty) doneSet.add(o.id);
+  else doneSet.delete(o.id);
+}
+
+function setOrderDone(o, checked){
+  if(Array.isArray(o.items)) o.items.forEach(item => item.done = checked);
+  if(checked) doneSet.add(o.id);
+  else doneSet.delete(o.id);
+}
+
+function updateProgress(){
+  persist();
+  render();
+  compute();
+}
 
 function readOffDays(){
   const sel = document.getElementById("offDays");
@@ -229,7 +269,7 @@ function compute(){
   const endISO = document.getElementById("endDate").value;
 
   const total = orders.reduce((s,o)=>s+o.qty,0);
-  const doneQty = orders.filter(o=>doneSet.has(o.id)).reduce((s,o)=>s+o.qty,0);
+  const doneQty = orders.reduce((s,o)=>s+completedCount(o),0);
   const remaining = Math.max(0, total - doneQty);
 
   const workdays = workingDaysRemaining(todayISO(), endISO, off);
@@ -252,18 +292,69 @@ function render(){
   const box = document.getElementById("orders");
   box.innerHTML = "";
   for(const o of orders){
+    const count = completedCount(o);
+    const finished = o.qty > 0 && count === o.qty;
+    const opened = openedOrders.has(o.id);
     const div = document.createElement("div");
-    div.className = "pill" + (doneSet.has(o.id) ? " done" : "");
-    // Affichage: Nom + quantité à droite
-    div.innerHTML = `<span>${escapeHtml(o.name)}</span><span class="small" style="margin-left:auto;">${o.qty}</span>`;
+    div.className = "pill" + (finished ? " done" : count > 0 ? " partial" : "");
 
-    div.onclick = () => {
-      if(doneSet.has(o.id)) doneSet.delete(o.id);
-      else doneSet.add(o.id);
-      persist();
-      render();
-      compute();
+    const head = document.createElement("div");
+    head.className = "order-head";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = finished;
+    check.indeterminate = count > 0 && !finished;
+    check.setAttribute("aria-label", "Commande entière : " + o.name);
+    check.onchange = () => {
+      setOrderDone(o, check.checked);
+      updateProgress();
     };
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "order-toggle";
+    toggle.setAttribute("aria-expanded", String(opened));
+    toggle.innerHTML = `<span class="order-name">${escapeHtml(o.name)}</span><span class="small order-count">${count}/${o.qty}</span><span aria-hidden="true">${opened ? "▴" : "▾"}</span>`;
+    toggle.onclick = () => {
+      if(opened) openedOrders.delete(o.id);
+      else openedOrders.add(o.id);
+      render();
+    };
+    head.append(check, toggle);
+    div.appendChild(head);
+
+    const progress = document.createElement("div");
+    progress.className = "progress";
+    const fill = document.createElement("div");
+    fill.className = "progress-fill";
+    fill.style.width = (o.qty ? 100*count/o.qty : 0) + "%";
+    progress.appendChild(fill);
+    div.appendChild(progress);
+
+    if(opened){
+      const detail = document.createElement("div");
+      detail.className = "order-items";
+      if(!Array.isArray(o.items)){
+        detail.textContent = "Réimporte le CSV pour afficher les articles.";
+      } else {
+        for(const item of o.items){
+          const label = document.createElement("label");
+          label.className = "item-row" + (item.done ? " finished" : "");
+          const itemCheck = document.createElement("input");
+          itemCheck.type = "checkbox";
+          itemCheck.checked = item.done;
+          itemCheck.onchange = () => {
+            item.done = itemCheck.checked;
+            syncOrder(o);
+            updateProgress();
+          };
+          const name = document.createElement("span");
+          name.textContent = item.name;
+          label.append(itemCheck, name);
+          detail.appendChild(label);
+        }
+      }
+      div.appendChild(detail);
+    }
     box.appendChild(div);
   }
 }
@@ -279,11 +370,12 @@ async function importCSV(file){
   const H = headers.map(h => h.toLowerCase().trim());
 
   const idxNom = H.indexOf("nom");
+  const idxFleur = H.indexOf("fleur");
   let idxQty = H.indexOf("quantité");
   if(idxQty === -1) idxQty = H.indexOf("quantite");
 
-  if(idxNom === -1 || idxQty === -1){
-    alert("Colonnes attendues: Nom, Quantité.");
+  if(idxNom === -1 || idxQty === -1 || idxFleur === -1){
+    alert("Colonnes attendues: Nom, Fleur, Quantité.");
     return;
   }
 
@@ -301,10 +393,17 @@ async function importCSV(file){
 
     if(!n) continue;
 
+    const flower = (line[idxFleur] || "").trim();
+    // Une ligne de total n'a pas d'article : ne jamais l'attribuer au dernier client.
+    if(!flower || /^(?:total(?:\s+(?:général|general|articles|quantité))?|sous[- ]total)$/i.test(flower) || /^(?:total(?:\s+(?:général|general|articles|quantité))?|sous[- ]total)$/i.test(n)) continue;
+
     let qtyRaw = (line[idxQty] || "").toString().trim().replace(",", ".");
     let q = Number(qtyRaw);
-    if(!Number.isFinite(q)) q = 1;
-    q = Math.max(0, Math.round(q));
+    if(!Number.isSafeInteger(q) || q < 0 || !qtyRaw){
+      alert("Quantité invalide à la ligne " + (r+1) + " du CSV. Import annulé ; ton planning actuel est conservé.");
+      return;
+    }
+    if(q === 0) continue;
 
     const key = n.toLowerCase();
 
@@ -313,27 +412,56 @@ async function importCSV(file){
         id: key, 
         name: n, 
         qty: 0,
+        items: [],
         firstIndex: appearanceIndex++
       });
     }
 
-    byName.get(key).qty += q;
+    const order = byName.get(key);
+    order.qty += q;
+    for(let i=0; i<q; i++) order.items.push({name:flower, done:false});
   }
 
+  if(!byName.size){ alert("Aucun article trouvé dans ce CSV."); return; }
+
+  let keepProgress = true;
   if(currentFileSignature && currentFileSignature !== sig){
-    const doReset = confirm("Nouveau CSV détecté. Reset des coches ?\nOK = reset | Annuler = garder les coches si possible");
-    if(doReset) doneSet = new Set();
+    keepProgress = !confirm("Nouveau CSV détecté. Reset des coches ?\nOK = reset | Annuler = garder les coches si possible");
   }
 
-  // 🔥 TRI SELON ORDRE D’APPARITION DANS LE CSV
-  orders = Array.from(byName.values())
-  .sort((a,b) => a.firstIndex - b.firstIndex)
-  .reverse();
+  const previous = new Map(orders.map(o=>[o.id,o]));
+  const next = Array.from(byName.values())
+    .sort((a,b) => a.firstIndex - b.firstIndex)
+    .reverse();
 
+  if(keepProgress){
+    for(const o of next){
+      const old = previous.get(o.id);
+      if(!old) continue;
+      if(Array.isArray(old.items)){
+        // Conserve les exemplaires déjà terminés de chaque modèle.
+        const counts = new Map();
+        for(const item of old.items){
+          if(item.done) counts.set(item.name, (counts.get(item.name)||0)+1);
+        }
+        for(const item of o.items){
+          const n = counts.get(item.name)||0;
+          if(n > 0){
+            item.done = true;
+            counts.set(item.name,n-1);
+          }
+        }
+      } else if(doneSet.has(o.id) && old.qty === o.qty){
+        o.items.forEach(item=>item.done=true);
+      }
+    }
+  }
 
+  orders = next;
   currentFileSignature = sig;
-
-  doneSet = new Set([...doneSet].filter(id => orders.some(o => o.id === id)));
+  doneSet = new Set();
+  orders.forEach(syncOrder);
+  openedOrders.clear();
 
   persist();
   render();
@@ -353,6 +481,7 @@ document.getElementById("btnReset").onclick = () => {
   localStorage.removeItem(STORE_KEY);
   store = {};
   orders = [];
+  openedOrders.clear();
   doneSet = new Set();
   currentFileSignature = null;
   applyStoreToUI();
@@ -362,10 +491,11 @@ document.getElementById("btnReset").onclick = () => {
 };
 
 document.getElementById("btnAllDone").onclick = () => {
-  orders.forEach(o => doneSet.add(o.id));
+  orders.forEach(o => setOrderDone(o, true));
   persist(); render(); compute();
 };
 document.getElementById("btnAllUndone").onclick = () => {
+  orders.forEach(o => setOrderDone(o, false));
   doneSet = new Set();
   persist(); render(); compute();
 };
@@ -381,6 +511,7 @@ document.getElementById("offDays").onchange = () => { persist(); compute(); };
   orders = store.orders || [];
   doneSet = new Set(store.doneIds || []);
   currentFileSignature = store.fileSig || null;
+  orders.forEach(syncOrder);
   render();
   compute();
 })();
