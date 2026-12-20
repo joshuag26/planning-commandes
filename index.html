@@ -62,6 +62,18 @@
     .calendar-day:disabled { background:#f3f3f3; color:#aaa; border-color:transparent; cursor:default; }
     .calendar-foot { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; margin-top:9px; }
     .calendar-key { display:inline-block; width:10px; height:10px; border-radius:3px; background:#e9a5a5; border:1px solid #d58e8e; vertical-align:middle; }
+    .noel-settings { border:1px solid var(--bd); border-radius:14px; padding:12px; margin-top:8px; }
+    .noel-settings .row { margin-top:8px; }
+    .noel-settings .row:first-child { margin-top:0; }
+    .noel-settings input[type="file"] { min-width:0; max-width:100%; box-sizing:border-box; }
+    .noel-settings button, .noel-settings input, .noel-settings select { padding:9px 10px; }
+    #noelProgress { margin-top:10px; }
+    #noelMonthSelect { flex:1 1 155px; min-width:0; }
+    #noelToggle { flex:0 0 auto; padding:7px 12px; }
+    #noelToggle.active { background:#e2f5e5; color:#235c32; border-color:#a7d6b1; font-weight:600; }
+    #noelSummary.active { color:#327142; font-weight:600; }
+    .noel-status { margin-top:8px; }
+    [hidden] { display:none !important; }
     .stats { display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-top: 10px; }
     .kpi { border:1px solid var(--bd); border-radius: 16px; padding: 12px; background:#fff; }
     .kpi .v { font-size: 18px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -105,6 +117,48 @@
           <div class="calendar-foot small">
             <span><span class="calendar-key"></span> Jour de repos</span>
           </div>
+        </div>
+      </details>
+
+      <details class="calendar-panel" id="noelPanel">
+        <summary><span>Fleurs de Noël</span><span class="small" id="noelSummary">Non configuré</span></summary>
+        <div class="noel-settings">
+          <div class="row">
+            <button type="button" id="noelToggle" disabled>En pause</button>
+            <span class="small">Date de fin : 15/10/2027</span>
+          </div>
+          <div id="noelProgress" hidden>
+            <div class="row">
+              <label class="small" for="noelMonthSelect" style="flex:0 0 auto">Mois à souder</label>
+              <select id="noelMonthSelect" disabled>
+                <option value="2027-01">Janvier 2027</option>
+                <option value="2027-02">Février 2027</option>
+                <option value="2027-03">Mars 2027</option>
+                <option value="2027-04">Avril 2027</option>
+                <option value="2027-05">Mai 2027</option>
+                <option value="2027-06">Juin 2027</option>
+                <option value="2027-07">Juillet 2027</option>
+                <option value="2027-08">Août 2027</option>
+                <option value="2027-09">Septembre 2027</option>
+                <option value="2027-10">Octobre 2027</option>
+              </select>
+            </div>
+            <div class="row small"><span>Avancement annuel</span><strong id="noelDone" style="text-align:right"></strong></div>
+            <div class="progress"><div class="progress-fill" id="noelProgressFill"></div></div>
+            <div class="small noel-status" id="noelRemaining"></div>
+            <div class="small noel-status" id="noelPace"></div>
+            <div class="small noel-status" id="noelLotInfo" aria-live="polite"></div>
+          </div>
+          <div class="row">
+            <input id="noelFile" type="file" accept=".csv,text/csv" aria-label="CSV annuel Noël avec répartition par mois"/>
+            <button type="button" id="noelImport">Importer Noël</button>
+          </div>
+          <div class="row">
+            <button type="button" id="noelBackup" disabled>Sauvegarder Noël</button>
+            <button type="button" id="noelRestore">Restaurer Noël</button>
+            <input id="noelBackupFile" type="file" accept=".json,application/json" hidden/>
+          </div>
+          <div class="small noel-status" id="noelStorageWarning" role="alert"></div>
         </div>
       </details>
 
@@ -199,7 +253,7 @@ function parseCSVDateToTs(s){
 }
 
 /** ---------- parser CSV (gère quotes) ---------- **/
-function parseCSV(text){
+function parseCSV(text, separator=","){
   const rows = [];
   let i=0, field="", row=[], inQuotes=false;
   while(i < text.length){
@@ -211,7 +265,7 @@ function parseCSV(text){
       } else { field += c; i++; continue; }
     } else {
       if(c === '"'){ inQuotes = true; i++; continue; }
-      if(c === ','){ row.push(field); field=""; i++; continue; }
+      if(c === separator){ row.push(field); field=""; i++; continue; }
       if(c === '\n'){ row.push(field); rows.push(row); row=[]; field=""; i++; continue; }
       if(c === '\r'){ i++; continue; }
       field += c; i++; continue;
@@ -237,6 +291,182 @@ let offDates = new Set();
 let calendarMonth = todayISO().slice(0,7);
 let lastCalendarDay = todayISO();
 
+/** ---------- Noël 2027 : plan fixe commun avec Sheets ---------- **/
+const NOEL_KEY = "planning_noel_2027_fixe_v1";
+const NOEL_ID = Symbol("noel");
+const NOEL_START = "2027-01-01";
+const NOEL_END = "2027-10-15";
+const NOEL_TOTAL = 443;
+const NOEL_SIGNATURE = "cc8efdac";
+const NOEL_LEVELS = ["Facile","Moyenne","Difficile"];
+const NOEL_MONTHS = Array.from({length:10},(_,i)=>"2027-"+String(i+1).padStart(2,"0"));
+const NOEL_MONTH_NAMES = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre"];
+const noelMonthName = m => NOEL_MONTH_NAMES[NOEL_MONTHS.indexOf(m)] || "";
+const blankNoel = () => ({version:1,active:false,selectedMonth:NOEL_MONTHS[0],fileName:"",items:[]});
+
+function noelPlanSignature(rows){
+  const canonical=JSON.stringify(rows.map(r=>JSON.stringify(r)).sort());
+  let h=2166136261;
+  for(let i=0;i<canonical.length;i++) h=Math.imul(h^canonical.charCodeAt(i),16777619);
+  return (h>>>0).toString(16).padStart(8,"0");
+}
+function noelRowsFromItems(items){
+  const map=new Map();
+  for(const i of items){
+    const key=JSON.stringify([i.month,i.name,i.level]);
+    const old=map.get(key);
+    if(old) old[2]++;
+    else map.set(key,[i.month,i.name,1,i.level]);
+  }
+  return [...map.values()];
+}
+function validNoelState(s){
+  if(!s || s.version!==1 || typeof s.active!=="boolean" ||
+    !NOEL_MONTHS.includes(s.selectedMonth) || typeof s.fileName!=="string" || !Array.isArray(s.items) || s.items.length!==NOEL_TOTAL) return false;
+  const ids=new Set();
+  for(const i of s.items){
+    if(!i || typeof i.id!=="string" || !i.id || ids.has(i.id) ||
+      typeof i.name!=="string" || !i.name.trim() ||
+      !/^2027-(0[1-9]|10)$/.test(i.month) || !NOEL_LEVELS.includes(i.level) ||
+      typeof i.done!=="boolean" ||
+      !(i.done?typeof i.doneMonth==="string"&&/^\d{4}-(0[1-9]|1[0-2])$/.test(i.doneMonth):i.doneMonth===null)) return false;
+    ids.add(i.id);
+  }
+  return noelPlanSignature(noelRowsFromItems(s.items))===NOEL_SIGNATURE;
+}
+let noelReadError=false;
+let noelStorageError=false;
+function loadNoel(){
+  try{
+    const raw=localStorage.getItem(NOEL_KEY);
+    if(raw===null)return blankNoel();
+    const saved=JSON.parse(raw);
+    if(validNoelState(saved))return saved;
+  }catch{}
+  noelReadError=true;
+  return blankNoel();
+}
+let noel=loadNoel();
+function saveNoel(){
+  if(noelReadError)return false;
+  try {localStorage.setItem(NOEL_KEY,JSON.stringify(noel));noelStorageError=false;return true;}
+  catch {noelStorageError=true;return false;}
+}
+function noelAnnualDone(){return noel.items.reduce((s,i)=>s+(i.done?1:0),0);}
+// Le mois de soudage reste manuel, indépendamment de la date réelle.
+function noelMonth(){return noel.selectedMonth;}
+function setNoelItemDone(item,checked){
+  item.done=checked;
+  item.doneMonth=checked?todayISO().slice(0,7):null;
+}
+function noelAnnualPace(){
+  const remaining=noel.items.length-noelAnnualDone();
+  const today=todayISO();
+  const days=workingDaysRemaining(today<NOEL_START?NOEL_START:today,NOEL_END,offDates);
+  return {remaining,days,average:days?remaining/days:null,target:days?Math.ceil(remaining/days):null};
+}
+function balancedNoelMix(groups){
+  const size=groups.reduce((s,g)=>s+g.length,0);
+  const used=groups.map(()=>0),result=[];
+  for(let i=0;i<size;i++){
+    let best=-1,score=-Infinity;
+    for(let j=0;j<groups.length;j++){
+      if(used[j]>=groups[j].length)continue;
+      const d=(i+1)*groups[j].length-used[j]*size;
+      if(d>score){best=j;score=d;}
+    }
+    result.push(groups[best][used[best]++]);
+  }
+  return result;
+}
+function parseNoelCSV(text){
+  const separator=text.split(/\r?\n/,1)[0].includes(";")?";":",";
+  const rows=parseCSV(text,separator);
+  const key=s=>String(s||"").trim().normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  if(rows.length<2)throw Error("CSV annuel vide.");
+  const h=rows[0].map(key),mi=h.indexOf("mois"),ai=h.indexOf("article"),qi=h.indexOf("quantite"),di=h.indexOf("difficulte");
+  if([mi,ai,qi,di].some(i=>i<0))throw Error("Importer le CSV du plan annuel avec les colonnes Mois, Article, Quantité, Difficulté.");
+  const parsed=[];
+  for(let i=1;i<rows.length;i++){
+    const m=String(rows[i][mi]||"").trim(),name=String(rows[i][ai]||"").trim(),q=Number(rows[i][qi]),level=NOEL_LEVELS.find(l=>key(l)===key(rows[i][di]));
+    if(!/^2027-(0[1-9]|10)$/.test(m)||!name||!Number.isSafeInteger(q)||q<1||!level)throw Error("Ligne "+(i+1)+" invalide.");
+    parsed.push([m,name,q,level]);
+  }
+  if(parsed.reduce((s,r)=>s+r[2],0)!==NOEL_TOTAL || noelPlanSignature(parsed)!==NOEL_SIGNATURE)throw Error("Ce CSV ne correspond pas au plan définitif de 443 pièces commun à Google Sheets.");
+  const items=[];
+  let id=0;
+  for(let m=1;m<=10;m++){
+    const month="2027-"+String(m).padStart(2,"0");
+    const groups=NOEL_LEVELS.map(()=>[]);
+    for(const [mo,name,q,level] of parsed){
+      if(mo!==month)continue;
+      const refs=Array.from({length:q},()=>({id:String(++id),month,name,level,done:false,doneMonth:null}));
+      groups[NOEL_LEVELS.indexOf(level)].push(refs);
+    }
+    items.push(...balancedNoelMix(groups.map(balancedNoelMix)));
+  }
+  return items;
+}
+// Un seul lot à la fois. Changer de mois ne modifie jamais les coches
+// ni la répartition des autres lots.
+function currentNoelOrder(){
+  if(!noel.active||!noel.items.length) return null;
+  const month=noelMonth();
+  const items=noel.items.filter(i=>i.month===month);
+  return items.length?{id:NOEL_ID,name:"Fleurs de Noël — "+noelMonthName(month).toLowerCase(),qty:items.length,items,isNoel:true}:null;
+}
+function displayedOrders(){
+  const o=currentNoelOrder();
+  return o?[...orders,o]:orders;
+}
+function renderNoel(){
+  const total=noel.items.length,done=noelAnnualDone(),month=noelMonth();
+  const summary=document.getElementById("noelSummary"),toggle=document.getElementById("noelToggle");
+  summary.textContent=total?(noel.active?"Actif":"En pause")+" · "+noelMonthName(month).toLowerCase():"Non configuré";
+  summary.classList.toggle("active",noel.active);
+  toggle.textContent=noel.active?"Activé":"En pause";
+  toggle.classList.toggle("active",noel.active);
+  toggle.setAttribute("aria-pressed",String(noel.active));
+  toggle.disabled=!total;
+  document.getElementById("noelProgress").hidden=!total;
+  const select=document.getElementById("noelMonthSelect");
+  select.disabled=!total;
+  select.value=month;
+  document.getElementById("noelDone").textContent=done+" / "+total;
+  document.getElementById("noelProgressFill").style.width=(total?done/total*100:0)+"%";
+  document.getElementById("noelRemaining").textContent="Reste à produire (année) : "+(total-done);
+  document.getElementById("noelBackup").disabled=!total;
+  const pace=noelAnnualPace();
+  let annual="";
+  if(total&&pace.remaining===0) annual="Production annuelle terminée.";
+  else if(total&&pace.days){
+    const average=pace.average.toLocaleString("fr-FR",{maximumFractionDigits:2});
+    annual="Rythme annuel : "+average+" pièce(s)/jour (viser "+pace.target+"/jour) sur "+pace.days+" jours disponibles. Repos saisis déduits.";
+  }else if(total&&todayISO()>NOEL_END) annual="Date limite dépassée : "+pace.remaining+" pièce(s) restent à produire.";
+  else if(total) annual="Aucun jour de travail restant avant le 15/10.";
+  document.getElementById("noelPace").textContent=annual;
+  let info="";
+  if(total){
+    const lot=noel.items.filter(i=>i.month===month);
+    const rest=lot.filter(i=>!i.done).length;
+    const earlier=noel.items.filter(i=>i.month<month&&!i.done).length;
+    info=noelMonthName(month)+" : "+(lot.length-rest)+"/"+lot.length+" pièces terminées.";
+    if(rest===0&&lot.length&&done<total) info+=" Lot terminé.";
+    if(earlier) info+=" "+earlier+" pièce(s) restent dans les lots précédents (non ajoutées à ce lot).";
+  }
+  document.getElementById("noelLotInfo").textContent=info;
+  document.getElementById("noelStorageWarning").textContent=noelReadError?
+    "Sauvegarde Noël illisible : restaure une sauvegarde avant de poursuivre.":
+    noelStorageError?"Sauvegarde locale impossible : télécharge une sauvegarde Noël.":"";
+}
+function noelChanged(){persist();render();compute();}
+function downloadNoelBackup(){
+  if(!noel.items.length)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(noel,null,2)],{type:"application/json"}));
+  const a=document.createElement("a");a.href=url;a.download="Sauvegarde_Noel_2027_"+todayISO()+".json";
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+
 function completedCount(o){
   return Array.isArray(o.items)
     ? o.items.reduce((s,item)=>s+(item.done ? 1 : 0),0)
@@ -244,11 +474,13 @@ function completedCount(o){
 }
 
 function syncOrder(o){
+  if(o.isNoel) return;
   if(o.qty > 0 && completedCount(o) === o.qty) doneSet.add(o.id);
   else doneSet.delete(o.id);
 }
 
 function setOrderDone(o, checked){
+  if(o.isNoel){o.items.forEach(item=>setNoelItemDone(item,checked));return;}
   if(Array.isArray(o.items)) o.items.forEach(item => item.done = checked);
   if(checked) doneSet.add(o.id);
   else doneSet.delete(o.id);
@@ -349,14 +581,16 @@ function persist(){
   store.fileSig = currentFileSignature;
   store.orders = orders;
   saveStore(store);
+  if(noel.items.length)saveNoel();
 }
 
 function compute(){
   const off = offDates;
   const endISO = document.getElementById("endDate").value;
 
-  const total = orders.reduce((s,o)=>s+o.qty,0);
-  const doneQty = orders.reduce((s,o)=>s+completedCount(o),0);
+  const visible=displayedOrders();
+  const total = visible.reduce((s,o)=>s+o.qty,0);
+  const doneQty = visible.reduce((s,o)=>s+completedCount(o),0);
   const remaining = Math.max(0, total - doneQty);
 
   const workdays = workingDaysRemaining(todayISO(), endISO, off);
@@ -376,6 +610,7 @@ function compute(){
     notice.textContent = "Aucun jour de travail restant : modifie les jours de repos ou la fin de période.";
     stats.appendChild(notice);
   }
+  renderNoel();
 }
 
 function escapeHtml(s){
@@ -385,7 +620,7 @@ function escapeHtml(s){
 function render(){
   const box = document.getElementById("orders");
   box.innerHTML = "";
-  for(const o of orders){
+  for(const o of displayedOrders()){
     const count = completedCount(o);
     const finished = o.qty > 0 && count === o.qty;
     const opened = openedOrders.has(o.id);
@@ -437,7 +672,8 @@ function render(){
           itemCheck.type = "checkbox";
           itemCheck.checked = item.done;
           itemCheck.onchange = () => {
-            item.done = itemCheck.checked;
+            if(o.isNoel)setNoelItemDone(item,itemCheck.checked);
+            else item.done = itemCheck.checked;
             syncOrder(o);
             updateProgress();
           };
@@ -571,7 +807,7 @@ document.getElementById("btnLoad").onclick = async () => {
 };
 
 document.getElementById("btnReset").onclick = () => {
-  if(!confirm("Tout effacer (CSV + coches + réglages) ?")) return;
+  if(!confirm("Effacer les commandes clients, leurs coches et les réglages de période ? La production de Noël est conservée.")) return;
   localStorage.removeItem(STORE_KEY);
   store = {};
   orders = [];
@@ -603,13 +839,48 @@ document.getElementById("nextMonth").onclick = () => {
 };
 
 function refreshCalendarDate(){
-  if(lastCalendarDay !== todayISO()){ renderCalendar(); compute(); }
+  if(lastCalendarDay !== todayISO()){ renderCalendar(); if(noel.active)render(); compute(); }
 }
 window.addEventListener("focus",refreshCalendarDate);
 document.addEventListener("visibilitychange",refreshCalendarDate);
 setInterval(refreshCalendarDate,60000);
 
 
+
+/** ---------- boutons Noël ---------- **/
+document.getElementById("noelImport").onclick=async()=>{
+  const input=document.getElementById("noelFile"),f=input.files[0];
+  if(!f){alert("Choisis le CSV du plan annuel Noël.");return;}
+  try{
+    const items=parseNoelCSV(await f.text());
+    if(noel.items.length){alert("Ce plan annuel est déjà importé. Tes coches sont conservées.");return;}
+    if(noelReadError&&!confirm("Remplacer la sauvegarde Noël illisible par le plan initial ? Les coches antérieures ne seront pas récupérées."))return;
+    noelReadError=false;noel={...blankNoel(),fileName:f.name,items};
+    openedOrders.delete(NOEL_ID);saveNoel();input.value="";noelChanged();
+  }catch(err){alert(err.message+" Import annulé ; la liste précédente est conservée.");}
+};
+document.getElementById("noelToggle").onclick=()=>{
+  if(!noel.items.length)return;
+  noel.active=!noel.active;saveNoel();noelChanged();
+};
+document.getElementById("noelMonthSelect").onchange=e=>{
+  if(!noel.items.length||!NOEL_MONTHS.includes(e.target.value))return;
+  noel.selectedMonth=e.target.value;
+  noelChanged();
+};
+document.getElementById("noelBackup").onclick=downloadNoelBackup;
+document.getElementById("noelRestore").onclick=()=>document.getElementById("noelBackupFile").click();
+document.getElementById("noelBackupFile").onchange=async e=>{
+  const input=e.target,f=input.files[0];if(!f)return;
+  try{
+    const saved=JSON.parse(await f.text());
+    if(!validNoelState(saved))throw Error("Sauvegarde Noël invalide ou incompatible.");
+    if((noel.items.length||noelReadError)&&!confirm("Restaurer cette sauvegarde Noël à la place de l’état actuel ?"))return;
+    noel=saved;noelReadError=false;openedOrders.delete(NOEL_ID);
+    saveNoel();noelChanged();
+  }catch(err){alert(err.message+" Rien n’a été remplacé.");}
+  finally{input.value="";}
+};
 
 /** init **/
 (function init(){
