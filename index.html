@@ -42,6 +42,25 @@
     .item-row.finished span { text-decoration:line-through; color:#666; }
     @media(max-width:520px) { .pill { width:100%; } }
 
+    .calendar-panel { margin-top:10px; }
+    .calendar-panel summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px; border:1px solid var(--bd); border-radius:14px; cursor:pointer; font-size:14px; list-style:none; user-select:none; }
+    .calendar-panel summary::-webkit-details-marker { display:none; }
+    .calendar-panel summary::after { content:"▾"; margin-left:auto; color:var(--mut); }
+    .calendar-panel[open] summary::after { content:"▴"; }
+    .calendar-panel summary .small { margin-left:auto; }
+    .calendar { border:1px solid var(--bd); border-radius:16px; padding:12px; max-width:440px; margin-top:8px; }
+    .calendar-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+    .calendar-head button { padding:7px 12px; font-size:18px; line-height:1; }
+    .calendar-head button:disabled { opacity:.3; cursor:default; }
+    .calendar-month { font-size:14px; font-weight:600; text-align:center; text-transform:capitalize; }
+    .calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; }
+    .calendar-weekday { font-size:11px; color:var(--mut); text-align:center; padding:4px 0; }
+    .calendar-day { padding:0; border-radius:9px; min-height:38px; font-size:13px; font-variant-numeric:tabular-nums; background:#fff; color:var(--txt); }
+    .calendar-day.today { border-color:#666; font-weight:700; }
+    .calendar-day.off { background:#e9a5a5; color:#5e2020; border-color:#d58e8e; font-weight:600; }
+    .calendar-day:disabled { background:#f3f3f3; color:#aaa; border-color:transparent; cursor:default; }
+    .calendar-foot { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; margin-top:9px; }
+    .calendar-key { display:inline-block; width:10px; height:10px; border-radius:3px; background:#e9a5a5; border:1px solid #d58e8e; vertical-align:middle; }
     .stats { display:grid; grid-template-columns: 1fr 1fr; gap:10px; margin-top: 10px; }
     .kpi { border:1px solid var(--bd); border-radius: 16px; padding: 12px; background:#fff; }
     .kpi .v { font-size: 18px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -73,21 +92,20 @@
         </div>
       </div>
 
-      <div class="row" style="margin-top:10px;">
-        <label class="small" style="flex:0 0 auto;">Jours non travaillés</label>
-        <select id="offDays" multiple size="7" style="flex:1 1 220px;">
-          <option value="0" selected>Dimanche</option>
-          <option value="1">Lundi</option>
-          <option value="2">Mardi</option>
-          <option value="3">Mercredi</option>
-          <option value="4">Jeudi</option>
-          <option value="5">Vendredi</option>
-          <option value="6">Samedi</option>
-        </select>
-        <div class="small" style="flex:2 1 220px;">
-          Dimanche est coché par défaut. Tu peux ajouter d’autres jours si tu veux.
+      <details class="calendar-panel">
+        <summary><span>Jours non travaillés</span><span class="small" id="calendarCount"></span></summary>
+        <div class="calendar">
+          <div class="calendar-head">
+            <button type="button" id="prevMonth" aria-label="Mois précédent">‹</button>
+            <span class="calendar-month" id="calendarMonth"></span>
+            <button type="button" id="nextMonth" aria-label="Mois suivant">›</button>
+          </div>
+          <div class="calendar-grid" id="calendarDays"></div>
+          <div class="calendar-foot small">
+            <span><span class="calendar-key"></span> Jour de repos</span>
+          </div>
         </div>
-      </div>
+      </details>
 
       <div class="stats" id="stats"></div>
 
@@ -115,10 +133,11 @@ const loadStore = () => {
 const saveStore = (obj) => localStorage.setItem(STORE_KEY, JSON.stringify(obj));
 
 /** ---------- utils dates ---------- **/
+function dateISO(d){
+  return [String(d.getFullYear()).padStart(4,"0"),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
+}
 function todayISO(){
-  const d = new Date();
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0,10);
+  return dateISO(new Date());
 }
 function parseISO(s){
   const [y,m,d] = s.split("-").map(Number);
@@ -136,8 +155,7 @@ function workingDaysRemaining(startISO, endISO, offDaySet){
   if(end < start) return 0;
   let count = 0;
   for(let d = new Date(start); d <= end; d.setDate(d.getDate()+1)){
-    const dow = d.getDay(); // 0=dim
-    if(!offDaySet.has(String(dow))) count++;
+    if(!offDaySet.has(dateISO(d))) count++;
   }
   return count;
 }
@@ -214,6 +232,9 @@ let orders = []; // {id, name, qty, firstDateTs}
 let doneSet = new Set(store.doneIds || []);
 let currentFileSignature = store.fileSig || null;
 const openedOrders = new Set();
+let offDates = new Set();
+let calendarMonth = todayISO().slice(0,7);
+let lastCalendarDay = todayISO();
 
 function completedCount(o){
   return Array.isArray(o.items)
@@ -238,34 +259,99 @@ function updateProgress(){
   compute();
 }
 
-function readOffDays(){
-  const sel = document.getElementById("offDays");
-  const set = new Set();
-  for(const opt of sel.options){
-    if(opt.selected) set.add(opt.value);
+function shiftMonth(month, step){
+  const d = parseISO(month+"-01");
+  d.setMonth(d.getMonth()+step);
+  return dateISO(d).slice(0,7);
+}
+
+function monthBounds(){
+  const first = todayISO().slice(0,7);
+  const end = document.getElementById("endDate").value;
+  return {first, last: end && end >= todayISO() ? end.slice(0,7) : first};
+}
+
+function renderCalendar(){
+  const today = todayISO();
+  const end = document.getElementById("endDate").value;
+  const {first,last} = monthBounds();
+  if(calendarMonth < first) calendarMonth = first;
+  if(calendarMonth > last) calendarMonth = last;
+  const monthStart = parseISO(calendarMonth+"-01");
+  document.getElementById("calendarMonth").textContent =
+    monthStart.toLocaleDateString("fr-FR",{month:"long",year:"numeric"});
+  document.getElementById("prevMonth").disabled = calendarMonth <= first;
+  document.getElementById("nextMonth").disabled = calendarMonth >= last;
+  const grid = document.getElementById("calendarDays");
+  grid.innerHTML = "";
+  for(const name of ["Lu","Ma","Me","Je","Ve","Sa","Di"]){
+    const header = document.createElement("span");
+    header.className = "calendar-weekday";
+    header.textContent = name;
+    grid.appendChild(header);
   }
-  return set;
+  const offset = (monthStart.getDay()+6)%7;
+  const lastDay = new Date(monthStart.getFullYear(),monthStart.getMonth()+1,0).getDate();
+  for(let i=0;i<offset;i++) grid.appendChild(document.createElement("span"));
+  for(let day=1;day<=lastDay;day++){
+    const d = new Date(monthStart.getFullYear(),monthStart.getMonth(),day);
+    const iso = dateISO(d);
+    const active = !!end && iso >= today && iso <= end;
+    const selected = active && offDates.has(iso);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "calendar-day" + (iso===today ? " today" : "") + (selected ? " off" : "");
+    button.textContent = day;
+    button.disabled = !active;
+    button.setAttribute("aria-label",d.toLocaleDateString("fr-FR",{weekday:"long",day:"numeric",month:"long",year:"numeric"}));
+    button.setAttribute("aria-pressed",String(selected));
+    if(iso===today) button.setAttribute("aria-current","date");
+    button.onclick = () => {
+      const currentEnd = document.getElementById("endDate").value;
+      if(iso < todayISO() || !currentEnd || iso > currentEnd) return;
+      if(offDates.has(iso)) offDates.delete(iso);
+      else offDates.add(iso);
+      persist();
+      renderCalendar();
+      compute();
+    };
+    grid.appendChild(button);
+  }
+  const count = [...offDates].filter(d=>end && d>=today && d<=end).length;
+  document.getElementById("calendarCount").textContent = count + (count===1 ? " jour sélectionné" : " jours sélectionnés");
+  lastCalendarDay = today;
 }
 
 function applyStoreToUI(){
   document.getElementById("endDate").value = store.endDate || lastDayOfCurrentMonthISO();
-
-  const sel = document.getElementById("offDays");
-  const saved = new Set(store.offDays || ["0"]);
-  for(const opt of sel.options) opt.selected = saved.has(opt.value);
+  calendarMonth = todayISO().slice(0,7);
+  if(Array.isArray(store.offDates)){
+    offDates = new Set(store.offDates);
+  } else {
+    // Convertit les anciens jours récurrents en dates ponctuelles, pour la période actuelle uniquement.
+    offDates = new Set();
+    const legacy = new Set(Array.isArray(store.offDays) ? store.offDays.map(String) : []);
+    const end = document.getElementById("endDate").value;
+    if(end && legacy.size){
+      for(let d=parseISO(todayISO());d<=parseISO(end);d.setDate(d.getDate()+1)){
+        if(legacy.has(String(d.getDay()))) offDates.add(dateISO(d));
+      }
+    }
+  }
+  renderCalendar();
 }
 
 function persist(){
   store.doneIds = Array.from(doneSet);
   store.endDate = document.getElementById("endDate").value;
-  store.offDays = Array.from(readOffDays());
+  store.offDates = Array.from(offDates).sort();
   store.fileSig = currentFileSignature;
   store.orders = orders;
   saveStore(store);
 }
 
 function compute(){
-  const off = readOffDays();
+  const off = offDates;
   const endISO = document.getElementById("endDate").value;
 
   const total = orders.reduce((s,o)=>s+o.qty,0);
@@ -273,7 +359,7 @@ function compute(){
   const remaining = Math.max(0, total - doneQty);
 
   const workdays = workingDaysRemaining(todayISO(), endISO, off);
-  const perDay = workdays > 0 ? Math.ceil(remaining / workdays) : remaining;
+  const perDay = workdays > 0 ? Math.ceil(remaining / workdays) : (remaining === 0 ? 0 : "—");
 
   const stats = document.getElementById("stats");
   stats.innerHTML = `
@@ -282,6 +368,13 @@ function compute(){
     <div class="kpi"><div class="small">Reste (articles)</div><div class="v">${remaining}</div></div>
     <div class="kpi"><div class="small">À faire / jour (jours restants: ${workdays})</div><div class="v">${perDay}</div></div>
   `;
+  if(workdays === 0 && remaining > 0){
+    const notice = document.createElement("div");
+    notice.className = "small";
+    notice.style.gridColumn = "1 / -1";
+    notice.textContent = "Aucun jour de travail restant : modifie les jours de repos ou la fin de période.";
+    stats.appendChild(notice);
+  }
 }
 
 function escapeHtml(s){
@@ -500,8 +593,20 @@ document.getElementById("btnAllUndone").onclick = () => {
   persist(); render(); compute();
 };
 
-document.getElementById("endDate").onchange = () => { persist(); compute(); };
-document.getElementById("offDays").onchange = () => { persist(); compute(); };
+document.getElementById("endDate").onchange = () => { persist(); renderCalendar(); compute(); };
+document.getElementById("prevMonth").onclick = () => {
+  if(calendarMonth > monthBounds().first){ calendarMonth = shiftMonth(calendarMonth,-1); renderCalendar(); }
+};
+document.getElementById("nextMonth").onclick = () => {
+  if(calendarMonth < monthBounds().last){ calendarMonth = shiftMonth(calendarMonth,1); renderCalendar(); }
+};
+
+function refreshCalendarDate(){
+  if(lastCalendarDay !== todayISO()){ renderCalendar(); compute(); }
+}
+window.addEventListener("focus",refreshCalendarDate);
+document.addEventListener("visibilitychange",refreshCalendarDate);
+setInterval(refreshCalendarDate,60000);
 
 
 
@@ -512,6 +617,7 @@ document.getElementById("offDays").onchange = () => { persist(); compute(); };
   doneSet = new Set(store.doneIds || []);
   currentFileSignature = store.fileSig || null;
   orders.forEach(syncOrder);
+  persist();
   render();
   compute();
 })();
