@@ -177,11 +177,6 @@
       <div class="small">Commandes (appuie sur le nom pour voir les articles)</div>
       <div class="grid" id="orders"></div>
 
-      <div class="footer">
-  <button id="btnAllDone">Tout cocher</button>
-  <button id="btnAllUndone">Tout décocher</button>
-</div>
-
 
     </div>
   </div>
@@ -868,16 +863,6 @@ document.getElementById("btnReset").onclick = () => {
   persist();
   render();
   compute();
-};
-
-document.getElementById("btnAllDone").onclick = () => {
-  orders.forEach(o => setOrderDone(o, true));
-  persist(); render(); compute();
-};
-document.getElementById("btnAllUndone").onclick = () => {
-  orders.forEach(o => setOrderDone(o, false));
-  doneSet = new Set();
-  persist(); render(); compute();
 };
 
 document.getElementById("endDate").onchange = () => { persist(); renderCalendar(); compute(); };
